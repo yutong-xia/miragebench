@@ -1,0 +1,89 @@
+# Reduced c-sweep for CPU validation: small N, few seeds, the full c grid, linear CI comparator.
+
+experiment:
+  name: csweep_validation
+  milestone: M1
+  notes: >
+    REDUCED CPU validation of the FDR-screen pivot. N=15, 3 seeds, full c grid, linear CI. The
+    direct-edge graph is held FIXED across c within a seed (only the latent confounding term scales
+    with c). Sparse true graph (~1-3% of candidates) so precision is non-degenerate (v3-flaw fix).
+
+data:
+  dataset: semi_synthetic
+
+# ST-SCM generator settings; the confounding knob c is swept via c_grid below.
+scm:
+  n_nodes: 15
+  max_lag: 3
+  n_timesteps: 600
+  edge_density: 0.005
+  spatial_neighbor_radius: 0.30
+  spatial_edge_bonus: 0.08
+  coef_low: 0.25
+  coef_high: 0.45
+  noise_std: 1.0
+  spectral_cap: 0.90
+  burn_in: 300
+  alignment: misaligned
+  dgp: linear
+  coef_clip: 0.5
+  n_latent: null
+  group_size: 3
+  latent_rho: 0.5
+  confounder_loading_low: 0.3
+  confounder_loading_high: 0.6
+
+candidates:
+  contemporaneous: false
+
+# The confounding-strength grid.
+c_grid: [0.0, 0.25, 0.5, 1.0, 1.5, 2.0]
+
+# CI comparator backend: linear/ParCorr on CPU; tigramite in the full environment.
+ci:
+  ci_backend: linear
+  backend_kwargs: {}
+  alpha: 0.1
+  condition_on_self_history: true
+
+seeds: [0, 1, 2]
+
+# Conditions (the selectors). Each is a direct SET selector; realized FDR/power/AUPR is logged.
+conditions:
+  - name: marginal_screen
+    kind: marginal_screen
+    top_frac: 0.02
+
+  - name: knockoff_screen
+    kind: knockoff_screen
+    q: 0.1
+    statistic: lasso
+    aggregate: knockoff_plus
+    n_subsample_blocks: 1
+    block_frac: 1.0
+    prune_k: null
+    use_knockpy: auto
+
+  - name: knockoff_screen_marg
+    kind: knockoff_screen
+    q: 0.1
+    statistic: marginal
+    aggregate: knockoff_plus
+    prune_k: null
+    use_knockpy: auto
+
+  - name: stability_selection
+    kind: stability_selection
+    n_subsamples: 30
+    pi_thr: 0.6
+    q_select: 3
+
+  - name: spectral_deconfound
+    kind: spectral_deconfound
+    q: 0.1
+    spectral_mode: trim
+    prune_k: null
+
+  - name: pcmci_ci
+    kind: pcmci_ci
+    alpha: 0.1

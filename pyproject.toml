@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "miragebench"
+version = "0.1.0"
+description = "Controlled-confounding benchmark and POLE evaluation for lagged-edge discovery"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {file = "LICENSE"}
+dependencies = [
+  "numpy>=1.24,<3",
+  "PyYAML>=6,<7",
+  "scikit-learn>=1.2,<2",
+  "scipy>=1.10,<2"
+]
+
+[project.optional-dependencies]
+var = ["statsmodels>=0.14,<1"]
+neural = ["torch>=2.0"]
+pcmci = ["tigramite>=5.2"]
+
+[project.scripts]
+miragebench-classify = "miragebench.cli:classify_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["miragebench*"]

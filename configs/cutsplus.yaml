@@ -1,0 +1,170 @@
+# CUTS+: the frozen training configuration used by the validated release adapter.
+# The adapter verifies this file by SHA-256 and refuses altered or missing configuration rather
+# than falling back to upstream defaults.
+#
+# CUTS+ is a pair-level neural comparator at a different output granularity, NOT an additional
+# fully comparable baseline. No result from it enters the cross-section threshold N*.
+#
+# PROVENANCE OF EVERY VALUE BELOW. Each is one of three things, and each is marked:
+#   [upstream]  taken verbatim from upstream CUTS_Plus/opt/lorenz_example.yaml at the
+#               pinned commit.
+#   [scaled]    derived from an upstream value by a rule stated here that is IDENTICAL across N.
+#   [ours]      a value the upstream does not fix and this benchmark requires. There are four,
+#               and each carries its reason.
+# Nothing here is tuned on benchmark results, and no checkpoint is selected using benchmark truth.
+
+upstream:
+  repo: https://github.com/jarrycyx/UNN
+  subdir: CUTS_Plus
+  commit: f865146dd07d724a85c227dac2851463d76cd732     # pinned; vendored under third_party/cuts_plus/
+  license: MIT
+
+# ---------------------------------------------------------------------------------------------
+# Benchmark side. The grid is the benchmark's, not the upstream's.
+# ---------------------------------------------------------------------------------------------
+benchmark:
+  n_nodes: [20, 40, 80]
+  n_latent: [1, 3, 5]
+  confounding_strength: [0.0, 2.0]      # c=0 is the matched calibration point
+  n_timesteps: 600
+  max_lag: 2
+  runs_per_cell: 5
+
+  # THE c=0 REFERENCE IS SHARED ACROSS H, AND MUST NOT BE RUN PER H. The generator simulates the
+  # latent drivers only when c > 0, so at c=0 the record and the direct-edge truth are IDENTICAL
+  # for every H at a given (N, seed); verified bitwise for H in {1,3,5} at N=20, seed 0. Running
+  # the reference once per H would be the same experiment recorded three times, would triple its
+  # cost for no evidence, and would silently weight the calibration point in any pooled summary.
+  c0_reference_shared_across_h: true
+
+  # Run count, and it is 60 rather than 90:
+  #   c=2   3 N x 3 H x 5 runs = 45
+  #   c=0   3 N x     5 runs   = 15   (shared across H)
+  #                            = 60 total
+  n_runs_c2: 45
+  n_runs_c0: 15
+  n_runs_total: 60
+
+# ---------------------------------------------------------------------------------------------
+# CUTS+ arguments. Field names are the upstream's; every field cuts_plus.py reads is present,
+# including the two the upstream's own reference config omits (block_size, disable_graph), which
+# are guarded by hasattr there and so would otherwise take an implicit default.
+# ---------------------------------------------------------------------------------------------
+cuts_plus:
+  n_nodes: auto                 # [upstream] resolved per cell from the benchmark grid
+  data_dim: 1                   # [upstream] univariate series per node
+
+  # --- temporal window -----------------------------------------------------------------------
+  input_step: 2                 # [ours] upstream uses 1. THE BENCHMARK REQUIRES 2: the direct
+                                # edges run to max_lag = 2, and an input window of 1 cannot span
+                                # them, so a window of 1 would handicap the comparator on the
+                                # generator's own structure rather than on its method. This is the
+                                # single most consequential deviation from upstream and is stated
+                                # in the plan.
+  block_size: 600               # [ours] equal to n_timesteps, which is the upstream's implicit
+                                # default when the field is absent (block_size = t_length). Written
+                                # out because generate_indices asserts t_length % block_size == 0
+                                # and an implicit default is not a frozen one.
+
+  # --- optimisation --------------------------------------------------------------------------
+  batch_size: 128               # [upstream]
+  total_epoch: 64               # [upstream]
+
+  # --- coarse-to-fine group schedule, the C2FD half of the contribution ------------------------
+  # RULE, identical at every N: start at n_groups = N/4 and double every 20 epochs until it
+  # reaches N. That is two doublings, so full resolution arrives at epoch 40 of 64 and 37.5% of
+  # training runs at full resolution. This reproduces the upstream ratio exactly: at its p=128 the
+  # reference config starts at 32 = p/4 and doubles to 64 then 128 at epochs 20 and 40. It also
+  # keeps n_nodes // n_groups at 4, 2, 1 for every N in the grid, so no cell gets a ragged final
+  # group that another cell does not.
+  n_groups: auto                # [scaled] N // 4  -> 5, 10, 20 for N = 20, 40, 80
+  group_policy: multiply_2_every_20   # [upstream]
+
+  # --- prediction network --------------------------------------------------------------------
+  data_pred:
+    pred_step: 1                # [upstream] one-step-ahead prediction target
+    mlp_hid: 32                 # [upstream]
+    gru_layers: 1               # [upstream]
+    shared_weights_decoder: false   # [upstream]
+    concat_h: true              # [upstream]
+    lr_data_start: 1.0e-2       # [upstream]
+    lr_data_end: 1.0e-3         # [upstream]
+    weight_decay: 0             # [upstream]
+
+  # --- graph discovery -------------------------------------------------------------------------
+  graph_discov:
+    lambda_s_start: 1.0e-1      # [upstream] sparsity penalty schedule
+    lambda_s_end: 1.0e-2        # [upstream]
+    lr_graph_start: 1.0e-3      # [upstream]
+    lr_graph_end: 1.0e-4        # [upstream]
+    start_tau: 1.0              # [upstream] Gumbel-sigmoid temperature schedule
+    end_tau: 0.1                # [upstream]
+
+  # --- policies --------------------------------------------------------------------------------
+  # This benchmark has NO MISSING ENTRIES, so the irregular-sampling machinery that is CUTS+'s
+  # stated contribution is inactive throughout. That is a scope statement about this comparison,
+  # not a criticism: the comparator is run outside the regime it targets.
+  fill_policy: rate_0.1_after_20      # [upstream] also sets the lr schedule length; inert here
+  supervision_policy: masked_before_100   # [upstream] inert with an all-ones mask
+  disable_graph: false          # [ours] upstream omits it and guards with hasattr; written out
+                                # because an implicit default is not a frozen one.
+  show_graph_every: 16          # [upstream] logging cadence only
+
+  causal_thres: value_0.5       # [upstream] RECORDED BUT NOT USED AS UPSTREAM'S NATIVE RULE.
+                                # Upstream applies its threshold inside training to G @ sigmoid(GT)
+                                # but SAVES and RETURNS G @ GT with the sigmoid dropped, and GT is
+                                # an unbounded parameter, so the returned matrix is not a
+                                # probability. Our wrapper recomputes P = (G @ sigmoid(GT))^T and
+                                # 0.5 is OUR pre-fixed threshold on OUR score. See adapter.
+
+# ---------------------------------------------------------------------------------------------
+# Upstream reference values that this model NEVER READS. They are recorded so the config can be
+# compared with upstream CUTS_Plus/opt/lorenz_example.yaml at the pinned commit. They are OUT of
+# the executable block above so that nothing here looks frozen while controlling nothing.
+# Verified against every .py in the vendored tree with comments stripped: no access path reaches
+# any of them.
+# ---------------------------------------------------------------------------------------------
+upstream_reference_only:
+  data_pred:
+    model: multi_lstm           # declared in the example config; no code path reads it
+    prob: true                  # same
+    mlp_layers: 2               # appears only inside a commented-out constructor call
+
+# ---------------------------------------------------------------------------------------------
+# Determinism and seeding.
+# ---------------------------------------------------------------------------------------------
+reproduc:
+  # [ours] The generator seed IS the model seed: cell (N, H, c) at run r uses seed r for both, so
+  # the mapping needs no table and a cell is reproducible from its coordinates alone. Upstream
+  # fixes an unrelated constant (42) because its data seed is separate from its model seed.
+  #
+  # This configuration has ONE condition, not two arms, so nothing here pairs two conditions on a shared
+  # instance.
+  #
+  # WHAT SEED-MATCHING DOES AND DOES NOT GIVE. The c=2 cell at (N, H, r) and its c=0 reference at
+  # (N, r) share the structural run index, the direct-edge realization, and the model
+  # initialization seed. They do NOT necessarily share the same innovation-noise realization,
+  # because activating confounding draws the latent process and so changes the generator's RNG
+  # path from that point on. So this is a seed-matched calibration point, and it must not be
+  # described as the same realized record or as a common-random-number pairing.
+  seed_mapping: model_seed = generator_seed = run_index   # runs 0..4
+  benchmark: false              # [upstream] cudnn.benchmark off
+  deterministic: true           # [upstream] cudnn.deterministic on
+  torch_seed: same_as_run_index
+  numpy_seed: same_as_run_index
+  cuda_seed: same_as_run_index
+
+# ---------------------------------------------------------------------------------------------
+# Reporting contract. Enforced by the adapter, not by convention.
+# ---------------------------------------------------------------------------------------------
+reporting:
+  checkpoint: final             # NEVER validation-selected. No checkpoint may be chosen using
+                                # benchmark truth, and there is no held-out selection signal that
+                                # does not touch it.
+  true_cm_passed_to_model: false    # Appendix C.2 visibility contract. Upstream logs an AUC
+                                    # against true_cm inside its own loop; we pass None. A run
+                                    # whose log shows a truth-fed AUC is discarded, not reported.
+  wall_clock_cap_seconds: 1200  # [ours] 20 minutes per cell, the plan's "runtime infeasible"
+                                # threshold. A cell that hits it is reported as capped.
+  score_granularity: pair
+  recovery_eligible: false
